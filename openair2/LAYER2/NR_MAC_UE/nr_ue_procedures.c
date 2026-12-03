@@ -1711,7 +1711,10 @@ static int nr_ue_process_dci_dl_mbs(NR_UE_MAC_INST_t *mac,
     /* TS 38.331 §5.9.2.3: a valid MCCH is not read again, until a change is notified. The notification is repeated in the
      * whole modification period: the new MCCH, acquired in it once, is valid for the rest of it */
     const int period = frame / mac->mbs.mcch.modification_period;
-    if (dci->mcch_change_notification && mac->mbs.mcch_period != period) {
+    if (!dci->mcch_change_notification) {
+      mac->mbs.mcch_notified_period = -1;
+    } else if (mac->mbs.mcch_notified_period != period) {
+      mac->mbs.mcch_notified_period = period;
       LOG_I(NR_MAC,
             "[%d.%d] MCCH change notification 0x%x: acquiring the MCCH again\n",
             frame,
@@ -4817,7 +4820,6 @@ void nr_ue_process_mcch(NR_UE_MAC_INST_t *mac, frame_t frame, uint8_t *pdu, int 
   }
   send_mcch_rrc(mac->ue_id, umd + 1, mac_len - 1);
   mac->mbs.mcch_valid = true;
-  mac->mbs.mcch_period = frame / mac->mbs.mcch.modification_period;
 }
 
 void nr_ue_send_sdu(NR_UE_MAC_INST_t *mac, nr_downlink_indication_t *dl_info, int pdu_id)

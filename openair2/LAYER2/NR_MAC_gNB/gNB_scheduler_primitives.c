@@ -6,6 +6,7 @@
  * \brief primitives used by gNB for BCH, RACH, ULSCH, DLSCH scheduling
  */
 
+#include "openair2/LAYER2/nr_pdcp/nr_pdcp_oai_api.h"
 #include "nfapi_nr_interface_scf.h"
 #include <softmodem-common.h>
 #include "assertions.h"
@@ -3358,13 +3359,31 @@ void reset_ul_harq_list(NR_UE_sched_ctrl_t *sched_ctrl) {
   }
 }
 
+#define NR_MAX_MBS_GROUPS_RELEASED 8
+
 void mac_remove_nr_ue(gNB_MAC_INST *nr_mac, rnti_t rnti)
 {
   NR_UEs_t *UE_info = &nr_mac->UE_info;
   NR_UE_info_t *UE = remove_connected_nr_ue(UE_info, rnti);
   if (UE) {
-    for (nr_mbs_group_t **g = UE_info->mbs_group_list; *g; g++)
+    /* A released UE leaves its groups, and a multicast group it was the last member of goes: the gNB transmits a
+     * multicast session only towards UEs that joined it, as when the last member leaves (multicast_ue_leave()) */
+    rnti_t empty[NR_MAX_MBS_GROUPS_RELEASED];
+    int mrb[NR_MAX_MBS_GROUPS_RELEASED];
+    int num_empty = 0;
+    for (nr_mbs_group_t **g = UE_info->mbs_group_list; *g; g++) {
       nr_mac_remove_mbs_member(nr_mac, *g, UE);
+      if (!(*g)->config.broadcast && (*g)->num_members == 0 && (*g)->num_pending == 0 && num_empty < NR_MAX_MBS_GROUPS_RELEASED) {
+        mrb[num_empty] = (*g)->config.mrb_id;
+        empty[num_empty++] = (*g)->g_rnti;
+      }
+    }
+    for (int i = 0; i < num_empty; i++) {
+      nr_mac_release_mbs_group(nr_mac, empty[i]);
+      nr_pdcp_mbs_set_context(0, NR_PDCP_MBS_MULTICAST_KEY(mrb[i]));
+      nr_pdcp_remove_UE(NR_PDCP_MBS_CONTEXT_ID(empty[i]));
+      LOG_A(NR_MAC, "MBS: last member released, multicast group on G-RNTI %04x released\n", empty[i]);
+    }
   } else {
     UE = remove_ra_ue(UE_info, rnti);
   }

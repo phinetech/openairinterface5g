@@ -11,6 +11,7 @@
 #include "openair2/RRC/NR/nr_rrc_proto.h"
 #include "common/ran_context.h"
 #include "openair2/RRC/NR/nr_rrc_defs.h"
+#include "openair2/LAYER2/nr_pdcp/nr_pdcp_oai_api.h"
 #include <arpa/inet.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -100,6 +101,7 @@ void ngap_handle_ng_setup_message(ngap_gNB_amf_data_t *amf_desc_p, int sctp_shut
       }
       /* Release UE context and start reconnection process*/
       ngap_release_ues_for_amf(amf_desc_p);
+      ngap_gNB_mbs_distribution_reset();
 
       /* If there are no more associated AMF, inform gNB app */
       if (amf_desc_p->ngap_gNB_instance->ngap_amf_associated_nb == 0) {
@@ -1879,6 +1881,280 @@ static int ngap_gNB_handle_broadcast_session_release(sctp_assoc_t assoc_id, uint
   return 0;
 }
 
+/* Distribution Setup and Distribution Release of multicast MBS sessions (TS 38.413 clause 8.18): the shared NG-U
+ * transport of a multicast session, which the gNB asks for with the session's first member and gives back with its
+ * last. Without a Shared NG-U Unicast TNL Information in the request, "the MB-SMF shall interpret that the IP
+ * multicast is used for this shared NG-U transport" (clause 8.18.1.2), which is what the gNB wants: it joins the
+ * group in the answer the same way it does for a broadcast session. */
+#define MBS_MC_DIST_MAX MAX_MBS_SESSIONS
+static struct {
+  bool used;
+  bool up; /* the user plane of the session is set up */
+  uint8_t tmgi[6];
+  long mrb_id;
+} mbs_mc_dist[MBS_MC_DIST_MAX];
+
+static int mbs_mc_dist_find(const uint8_t *tmgi)
+{
+  for (int i = 0; i < MBS_MC_DIST_MAX; i++)
+    if (mbs_mc_dist[i].used && memcmp(mbs_mc_dist[i].tmgi, tmgi, 6) == 0)
+      return i;
+  return -1;
+}
+
+/* the E1 identity of a multicast session's user plane: apart from the broadcast ones, which count from 1 */
+#define MBS_MC_E1AP_ID(mrb_id) (0x100 + (uint32_t)(mrb_id))
+
+static void mbs_mc_dist_release_user_plane(int k)
+{
+  const gNB_RRC_INST *rrc = RC.nrrrc[0];
+  if (mbs_mc_dist[k].up && rrc != NULL && rrc->cucp_cuup.bc_bearer_context_release != NULL)
+    rrc->cucp_cuup.bc_bearer_context_release(MBS_MC_E1AP_ID(mbs_mc_dist[k].mrb_id));
+  mbs_mc_dist[k].used = false;
+  mbs_mc_dist[k].up = false;
+}
+
+/* The AMF is gone: every shared delivery it set up is gone with it, in the 5GC as here. The UEs are released too
+ * (ngap_release_ues_for_amf()), and the next member of a session asks for its shared delivery anew. */
+void ngap_gNB_mbs_distribution_reset(void)
+{
+  for (int k = 0; k < MBS_MC_DIST_MAX; k++)
+    if (mbs_mc_dist[k].used) {
+      NGAP_INFO("MBS: N2 lost, shared delivery of a multicast session released locally\n");
+      mbs_mc_dist_release_user_plane(k);
+    }
+}
+
+static void fill_mbs_session_id(NGAP_MBS_SessionID_t *sid, const uint8_t *tmgi)
+{
+  OCTET_STRING_fromBuf(&sid->tMGI, (const char *)tmgi, 6);
+}
+
+int ngap_gNB_mbs_distribution_req(instance_t instance, const ngap_mbs_distribution_req_t *req)
+{
+  ngap_gNB_instance_t *ngap_gNB_instance_p = ngap_gNB_get_instance(instance);
+  DevAssert(ngap_gNB_instance_p != NULL);
+
+  int k = mbs_mc_dist_find(req->tmgi);
+  if (req->release) {
+    /* the user plane goes first, so that nothing arrives for a session the gNB no longer transmits; with no AMF to
+     * tell, or a shared delivery the gNB does not hold any more, that is all */
+    if (k < 0)
+      return 0;
+    mbs_mc_dist_release_user_plane(k);
+  }
+  ngap_gNB_amf_data_t *amf_desc_p = ngap_gNB_get_AMF_from_instance(ngap_gNB_instance_p);
+  if (amf_desc_p == NULL || amf_desc_p->state != NGAP_GNB_STATE_CONNECTED) {
+    NGAP_ERROR("MBS: no AMF for the distribution %s\n", req->release ? "release" : "setup");
+    return -1;
+  }
+  if (!req->release && k < 0) {
+    k = 0;
+    while (k < MBS_MC_DIST_MAX && mbs_mc_dist[k].used)
+      k++;
+    if (k == MBS_MC_DIST_MAX) {
+      NGAP_ERROR("MBS: more than %d multicast sessions, no distribution setup\n", MBS_MC_DIST_MAX);
+      return -1;
+    }
+    mbs_mc_dist[k].used = true;
+    mbs_mc_dist[k].up = false;
+    memcpy(mbs_mc_dist[k].tmgi, req->tmgi, 6);
+    mbs_mc_dist[k].mrb_id = req->mrb_id;
+  }
+
+  /* the transfer: TS 38.413 clause 9.3.5.7 MBS Distribution Setup Request Transfer, or clause 9.3.5.10 MBS
+   * Distribution Release Request Transfer */
+  uint8_t *transfer = NULL;
+  ssize_t transfer_len = -1;
+  if (req->release) {
+    NGAP_MBS_DistributionReleaseRequestTransfer_t t = {0};
+    fill_mbs_session_id(&t.mBS_SessionID, req->tmgi);
+    t.cause.present = NGAP_Cause_PR_radioNetwork;
+    t.cause.choice.radioNetwork = NGAP_CauseRadioNetwork_unspecified;
+    transfer_len = aper_encode_to_new_buffer(&asn_DEF_NGAP_MBS_DistributionReleaseRequestTransfer, 0, &t, (void **)&transfer);
+    ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_MBS_DistributionReleaseRequestTransfer, &t);
+  } else {
+    NGAP_MBS_DistributionSetupRequestTransfer_t t = {0};
+    fill_mbs_session_id(&t.mBS_SessionID, req->tmgi);
+    transfer_len = aper_encode_to_new_buffer(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, 0, &t, (void **)&transfer);
+    ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &t);
+  }
+  if (transfer_len <= 0) {
+    NGAP_ERROR("MBS: cannot encode the distribution %s transfer\n", req->release ? "release" : "setup");
+    return -1;
+  }
+
+  NGAP_NGAP_PDU_t pdu = {0};
+  pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+  asn1cCalloc(pdu.choice.initiatingMessage, head);
+  head->criticality = NGAP_Criticality_reject;
+  if (req->release) {
+    /* TS 38.413 clause 9.2.17.4 DISTRIBUTION RELEASE REQUEST */
+    head->procedureCode = NGAP_ProcedureCode_id_DistributionRelease;
+    head->value.present = NGAP_InitiatingMessage__value_PR_DistributionReleaseRequest;
+    NGAP_DistributionReleaseRequest_t *out = &head->value.choice.DistributionReleaseRequest;
+    {
+      asn1cSequenceAdd(out->protocolIEs.list, NGAP_DistributionReleaseRequestIEs_t, ie);
+      ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+      ie->criticality = NGAP_Criticality_reject;
+      ie->value.present = NGAP_DistributionReleaseRequestIEs__value_PR_MBS_SessionID;
+      fill_mbs_session_id(&ie->value.choice.MBS_SessionID, req->tmgi);
+    }
+    {
+      asn1cSequenceAdd(out->protocolIEs.list, NGAP_DistributionReleaseRequestIEs_t, ie);
+      ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionReleaseRequestTransfer;
+      ie->criticality = NGAP_Criticality_reject;
+      ie->value.present = NGAP_DistributionReleaseRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_;
+      ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_.buf = transfer;
+      ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_.size = transfer_len;
+    }
+    {
+      asn1cSequenceAdd(out->protocolIEs.list, NGAP_DistributionReleaseRequestIEs_t, ie);
+      ie->id = NGAP_ProtocolIE_ID_id_Cause;
+      ie->criticality = NGAP_Criticality_ignore;
+      ie->value.present = NGAP_DistributionReleaseRequestIEs__value_PR_Cause;
+      ie->value.choice.Cause.present = NGAP_Cause_PR_radioNetwork;
+      ie->value.choice.Cause.choice.radioNetwork = NGAP_CauseRadioNetwork_unspecified;
+    }
+  } else {
+    /* TS 38.413 clause 9.2.17.1 DISTRIBUTION SETUP REQUEST */
+    head->procedureCode = NGAP_ProcedureCode_id_DistributionSetup;
+    head->value.present = NGAP_InitiatingMessage__value_PR_DistributionSetupRequest;
+    NGAP_DistributionSetupRequest_t *out = &head->value.choice.DistributionSetupRequest;
+    {
+      asn1cSequenceAdd(out->protocolIEs.list, NGAP_DistributionSetupRequestIEs_t, ie);
+      ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+      ie->criticality = NGAP_Criticality_reject;
+      ie->value.present = NGAP_DistributionSetupRequestIEs__value_PR_MBS_SessionID;
+      fill_mbs_session_id(&ie->value.choice.MBS_SessionID, req->tmgi);
+    }
+    {
+      asn1cSequenceAdd(out->protocolIEs.list, NGAP_DistributionSetupRequestIEs_t, ie);
+      ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionSetupRequestTransfer;
+      ie->criticality = NGAP_Criticality_reject;
+      ie->value.present = NGAP_DistributionSetupRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_;
+      ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_.buf = transfer;
+      ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_.size = transfer_len;
+    }
+  }
+
+  uint8_t *buffer = NULL;
+  uint32_t length = 0;
+  if (ngap_gNB_encode_pdu(&pdu, &buffer, &length) < 0) {
+    NGAP_ERROR("MBS: cannot encode the distribution %s request\n", req->release ? "release" : "setup");
+    ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_NGAP_PDU, &pdu);
+    return -1;
+  }
+  ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_NGAP_PDU, &pdu);
+
+  char hex[13] = {0};
+  for (int i = 0; i < 6; i++)
+    snprintf(hex + 2 * i, 3, "%02x", req->tmgi[i]);
+  NGAP_INFO("MBS: distribution %s request for multicast session %s\n", req->release ? "release" : "setup", hex);
+  /* Non UE-associated signalling goes on stream 0 */
+  ngap_gNB_itti_send_sctp_data_req(ngap_gNB_instance_p->instance, amf_desc_p->assoc_id, buffer, length, 0);
+  return 0;
+}
+
+static bool decode_distribution_tmgi(const NGAP_MBS_SessionID_t *sid, uint8_t *tmgi)
+{
+  if (sid->tMGI.size != 6)
+    return false;
+  memcpy(tmgi, sid->tMGI.buf, 6);
+  return true;
+}
+
+/* DISTRIBUTION SETUP RESPONSE (TS 38.413 clause 9.2.17.2): the gNB joins the multicast group of the shared NG-U
+ * transport, as for a broadcast session (TS 23.247 clause 7.2.1.4 step 7) */
+static int ngap_gNB_handle_distribution_setup_response(sctp_assoc_t assoc_id, uint32_t stream, NGAP_NGAP_PDU_t *pdu)
+{
+  NGAP_DistributionSetupResponse_t *container = &pdu->choice.successfulOutcome->value.choice.DistributionSetupResponse;
+  NGAP_DistributionSetupResponseIEs_t *ie;
+  uint8_t tmgi[6];
+
+  NGAP_FIND_PROTOCOLIE_BY_ID(NGAP_DistributionSetupResponseIEs_t, ie, container, NGAP_ProtocolIE_ID_id_MBS_SessionID, true);
+  if (ie == NULL || !decode_distribution_tmgi(&ie->value.choice.MBS_SessionID, tmgi)) {
+    NGAP_ERROR("[SCTP %u] Distribution setup response without a usable MBS Session ID\n", assoc_id);
+    return -1;
+  }
+  const int k = mbs_mc_dist_find(tmgi);
+  if (k < 0) {
+    NGAP_WARN("[SCTP %u] Distribution setup response for a multicast session the gNB no longer has\n", assoc_id);
+    return 0;
+  }
+
+  NGAP_FIND_PROTOCOLIE_BY_ID(NGAP_DistributionSetupResponseIEs_t,
+                             ie,
+                             container,
+                             NGAP_ProtocolIE_ID_id_MBS_DistributionSetupResponseTransfer,
+                             true);
+  if (ie == NULL)
+    return -1;
+  NGAP_MBS_DistributionSetupResponseTransfer_t *t = decode_pdusession_transfer(
+      &asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer,
+      ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer_);
+  if (t == NULL) {
+    NGAP_ERROR("[SCTP %u] Cannot decode the MBS Distribution Setup Response Transfer\n", assoc_id);
+    return -1;
+  }
+  const NGAP_SharedNGU_MulticastTNLInformation_t *shared = t->sharedNGU_MulticastTNLInformation;
+  if (shared == NULL || shared->iP_MulticastAddress.size != 4 || shared->iP_SourceAddress.size != 4) {
+    NGAP_ERROR("[SCTP %u] Distribution setup response without an IPv4 Shared NG-U Multicast TNL Information\n", assoc_id);
+    ASN_STRUCT_FREE(asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, t);
+    return -1;
+  }
+
+  e1ap_bc_bearer_setup_req_t req = {0};
+  req.gNB_cu_cp_mbs_e1ap_id = MBS_MC_E1AP_ID(mbs_mc_dist[k].mrb_id);
+  memcpy(req.tmgi, tmgi, sizeof(req.tmgi));
+  /* the tunnel delivers to the multicast session's own PDCP context, see NR_PDCP_MBS_MULTICAST_KEY() */
+  req.mrb_id = NR_PDCP_MBS_MULTICAST_KEY(mbs_mc_dist[k].mrb_id);
+  req.sst = 1;
+  req.tnl_present = true;
+  BIT_STRING_TO_TRANSPORT_LAYER_ADDRESS_IPv4(&shared->iP_MulticastAddress, req.multicast_addr);
+  BIT_STRING_TO_TRANSPORT_LAYER_ADDRESS_IPv4(&shared->iP_SourceAddress, req.source_addr);
+  OCTET_STRING_TO_INT32(&shared->gTP_TEID, req.c_teid);
+  ASN_STRUCT_FREE(asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, t);
+
+  char group[INET_ADDRSTRLEN], source[INET_ADDRSTRLEN];
+  NGAP_INFO("[SCTP %u] Distribution setup response: shared NG-U transport on %s from %s, TEID 0x%x\n",
+            assoc_id,
+            inet_ntop(AF_INET, &req.multicast_addr, group, sizeof(group)),
+            inet_ntop(AF_INET, &req.source_addr, source, sizeof(source)),
+            req.c_teid);
+
+  const gNB_RRC_INST *rrc = RC.nrrrc[0];
+  if (!mbs_mc_dist[k].up && rrc != NULL && rrc->cucp_cuup.bc_bearer_context_setup != NULL) {
+    rrc->cucp_cuup.bc_bearer_context_setup(&req);
+    mbs_mc_dist[k].up = true;
+  }
+  return 0;
+}
+
+/* DISTRIBUTION SETUP FAILURE (TS 38.413 clause 9.2.17.3) */
+static int ngap_gNB_handle_distribution_setup_failure(sctp_assoc_t assoc_id, uint32_t stream, NGAP_NGAP_PDU_t *pdu)
+{
+  NGAP_DistributionSetupFailure_t *container = &pdu->choice.unsuccessfulOutcome->value.choice.DistributionSetupFailure;
+  NGAP_DistributionSetupFailureIEs_t *ie;
+  uint8_t tmgi[6];
+
+  NGAP_FIND_PROTOCOLIE_BY_ID(NGAP_DistributionSetupFailureIEs_t, ie, container, NGAP_ProtocolIE_ID_id_MBS_SessionID, true);
+  if (ie != NULL && decode_distribution_tmgi(&ie->value.choice.MBS_SessionID, tmgi)) {
+    const int k = mbs_mc_dist_find(tmgi);
+    if (k >= 0)
+      mbs_mc_dist[k].used = false;
+  }
+  NGAP_ERROR("[SCTP %u] Distribution setup failure: the multicast session has no user plane\n", assoc_id);
+  return 0;
+}
+
+/* DISTRIBUTION RELEASE RESPONSE (TS 38.413 clause 9.2.17.5): the user plane went with the request */
+static int ngap_gNB_handle_distribution_release_response(sctp_assoc_t assoc_id, uint32_t stream, NGAP_NGAP_PDU_t *pdu)
+{
+  NGAP_INFO("[SCTP %u] Distribution release response\n", assoc_id);
+  return 0;
+}
+
 typedef int (*ngap_message_decoded_callback)(sctp_assoc_t assoc_id, uint32_t stream, NGAP_NGAP_PDU_t *pdu);
 
 /* Handlers matrix. Only gNB related procedure present here */
@@ -2057,6 +2333,100 @@ static int ngap_gNB_handle_multicast_session_activation(sctp_assoc_t assoc_id, u
   return fulfilled ? 0 : -1;
 }
 
+/* MulticastSessionDeactivationRequest (TS 38.413 V17.10.0 clause 8.18.4, procedure code 72).
+ *
+ * Non UE-associated. Clause 8.18.4.2: "Upon receipt of this message, the NG-RAN node shall deactivate the previously
+ * requested MBS session resources corresponding to the MBS session indicated in the MULTICAST SESSION DEACTIVATION
+ * REQUEST message if the MBS resources are active and shall indicate in the MULTICAST SESSION DEACTIVATION RESPONSE
+ * message for which MBS session the request was fulfilled." The procedure has no unsuccessful outcome.
+ *
+ * The gNB keeps the members, their G-RNTI and MRB and the shared NG-U tunnel, as TS 23.247 V18.8.0 clause 7.2.5.3 step
+ * 7 has it: "The NG-RAN node keeps the multicast MBS Session Context and N3mb shared tunnel for the multicast MBS
+ * session." The MB-UPF no longer forwards the session's data, so nothing is scheduled for the group while it is
+ * inactive; the session is marked inactive, as the activation marks it active.
+ */
+static int ngap_gNB_handle_multicast_session_deactivation(sctp_assoc_t assoc_id, uint32_t stream, NGAP_NGAP_PDU_t *pdu)
+{
+  NGAP_MulticastSessionDeactivationRequest_t *container;
+  NGAP_MulticastSessionDeactivationRequestIEs_t *ie;
+  ngap_gNB_amf_data_t *amf_desc_p;
+
+  DevAssert(pdu != NULL);
+  container = &pdu->choice.initiatingMessage->value.choice.MulticastSessionDeactivationRequest;
+
+  if ((amf_desc_p = ngap_gNB_get_AMF(NULL, assoc_id, 0)) == NULL) {
+    NGAP_ERROR("[SCTP %u] Received multicast session deactivation for non existing AMF context\n", assoc_id);
+    return -1;
+  }
+
+  NGAP_FIND_PROTOCOLIE_BY_ID(NGAP_MulticastSessionDeactivationRequestIEs_t, ie, container, NGAP_ProtocolIE_ID_id_MBS_SessionID, true);
+  if (ie == NULL) {
+    NGAP_ERROR("[SCTP %u] Multicast session deactivation without an MBS Session ID\n", assoc_id);
+    return -1;
+  }
+
+  const NGAP_TMGI_t *tmgi = &ie->value.choice.MBS_SessionID.tMGI;
+  if (tmgi->size != 6) {
+    NGAP_ERROR("[SCTP %u] Multicast session deactivation with a %d-octet TMGI\n", assoc_id, (int)tmgi->size);
+    return -1;
+  }
+
+  char tmgi_hex[2 * 6 + 1] = {0};
+  tmgi_to_hex(tmgi->buf, tmgi->size, tmgi_hex, sizeof(tmgi_hex));
+
+  /* The transfer carries the same MBS Session ID again and nothing else (TS 38.413 V17.10.0 clause 9.3.5.12) */
+  NGAP_FIND_PROTOCOLIE_BY_ID(NGAP_MulticastSessionDeactivationRequestIEs_t,
+                             ie,
+                             container,
+                             NGAP_ProtocolIE_ID_id_MulticastSessionDeactivationRequestTransfer,
+                             false);
+  if (ie != NULL) {
+    void *decoded = decode_pdusession_transfer(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer,
+                                               ie->value.choice.OCTET_STRING_CONTAINING_MulticastSessionDeactivationRequestTransfer_);
+    if (decoded == NULL) {
+      NGAP_WARN("[SCTP %u] Multicast session deactivation with an undecodable transfer\n", assoc_id);
+    } else {
+      NGAP_MulticastSessionDeactivationRequestTransfer_t *transfer = decoded;
+      if (transfer->mBS_SessionID.tMGI.size != tmgi->size
+          || memcmp(transfer->mBS_SessionID.tMGI.buf, tmgi->buf, tmgi->size) != 0)
+        NGAP_WARN("[SCTP %u] Multicast session deactivation: the transfer names another MBS session\n", assoc_id);
+      ASN_STRUCT_FREE(asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, transfer);
+    }
+  }
+
+  int index = multicast_session_index(tmgi->buf);
+  if (index >= 0)
+    mbs_multicast_sessions[index].active = false;
+  NGAP_INFO("[SCTP %u] Multicast session deactivation: TMGI %s is inactive\n", assoc_id, tmgi_hex);
+
+  NGAP_NGAP_PDU_t out = {0};
+  out.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+  asn1cCalloc(out.choice.successfulOutcome, head);
+  head->procedureCode = NGAP_ProcedureCode_id_MulticastSessionDeactivation;
+  head->criticality = NGAP_Criticality_reject;
+  head->value.present = NGAP_SuccessfulOutcome__value_PR_MulticastSessionDeactivationResponse;
+  NGAP_MulticastSessionDeactivationResponse_t *resp = &head->value.choice.MulticastSessionDeactivationResponse;
+
+  asn1cSequenceAdd(resp->protocolIEs.list, NGAP_MulticastSessionDeactivationResponseIEs_t, resp_ie);
+  resp_ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+  resp_ie->criticality = NGAP_Criticality_reject;
+  resp_ie->value.present = NGAP_MulticastSessionDeactivationResponseIEs__value_PR_MBS_SessionID;
+  OCTET_STRING_fromBuf(&resp_ie->value.choice.MBS_SessionID.tMGI, (const char *)tmgi->buf, tmgi->size);
+
+  uint8_t *buffer = NULL;
+  uint32_t length = 0;
+  if (ngap_gNB_encode_pdu(&out, &buffer, &length) < 0) {
+    NGAP_ERROR("[SCTP %u] Failed to encode the multicast session deactivation response\n", assoc_id);
+    ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_NGAP_PDU, &out);
+    return -1;
+  }
+  ASN_STRUCT_FREE_CONTENTS_ONLY(asn_DEF_NGAP_NGAP_PDU, &out);
+
+  /* Non UE-associated signalling goes on stream 0, as the broadcast procedures above do. */
+  ngap_gNB_itti_send_sctp_data_req(amf_desc_p->ngap_gNB_instance->instance, assoc_id, buffer, length, 0);
+  return 0;
+}
+
 const ngap_message_decoded_callback ngap_messages_callback[][3] = {
     {0, 0, 0}, /* AMFConfigurationUpdate */
     {0, 0, 0}, /* AMFStatusIndication */
@@ -2131,10 +2501,10 @@ const ngap_message_decoded_callback ngap_messages_callback[][3] = {
     {0, 0, 0}, /* BroadcastSessionModification */
     {ngap_gNB_handle_broadcast_session_release, 0, 0}, /* BroadcastSessionRelease */
     {ngap_gNB_handle_broadcast_session_setup, 0, 0}, /* BroadcastSessionSetup */
-    {0, 0, 0}, /* DistributionSetup */
-    {0, 0, 0}, /* DistributionRelease */
+    {0, ngap_gNB_handle_distribution_setup_response, ngap_gNB_handle_distribution_setup_failure}, /* DistributionSetup */
+    {0, ngap_gNB_handle_distribution_release_response, 0}, /* DistributionRelease */
     {ngap_gNB_handle_multicast_session_activation, 0, 0}, /* MulticastSessionActivation */
-    {0, 0, 0}, /* MulticastSessionDeactivation */
+    {ngap_gNB_handle_multicast_session_deactivation, 0, 0}, /* MulticastSessionDeactivation */
     {0, 0, 0}, /* MulticastSessionUpdate */
     {0, 0, 0}, /* MulticastGroupPaging */
     {0, 0, 0}, /* BroadcastSessionReleaseRequired */

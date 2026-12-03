@@ -97,6 +97,13 @@ sgwc:
         - address: 127.0.0.6
 
 smf:
+  # The MB-SMF service area: a broadcast session created without an MBS service area is delivered in it
+  mbsServiceArea:
+    taiList:
+      - plmn_id:
+          mcc: 999
+          mnc: 70
+        tac: 1
   # The PLMN of the TMGIs the MB-SMF allocates
   serving:
     - plmn_id:

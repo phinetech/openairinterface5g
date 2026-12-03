@@ -373,6 +373,9 @@ static void add_pending_members(gNB_MAC_INST *mac, nr_mbs_group_t *group)
 void nr_mac_remove_mbs_member(gNB_MAC_INST *mac, nr_mbs_group_t *group, NR_UE_info_t *UE)
 {
   UNUSED(mac);
+  const int p = find_pending(group, UE->rnti);
+  if (p >= 0)
+    drop_pending(group, p);
   int i = 0;
   while (i < group->num_members && group->member[i] != UE->rnti)
     i++;

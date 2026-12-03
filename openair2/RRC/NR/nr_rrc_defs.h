@@ -105,6 +105,8 @@ typedef struct pdu_session_param_s {
   mbs_session_id_t mbs_sessions[MAX_MBS_SESSIONS];
   /* whether the UE has been sent the MRB of each of those sessions */
   bool mbs_mrb_sent[MAX_MBS_SESSIONS];
+  /* the UE brought the session by handover: its MRB is part of the UE configuration already, from the source */
+  bool mbs_mrb_reestablish[MAX_MBS_SESSIONS];
 } rrc_pdu_session_param_t;
 
 typedef struct drb_s {

@@ -42,8 +42,15 @@ void nr_pdcp_add_drb(int is_gnb,
  * context of the UE, and its SDUs go to the PDU session the multicast session is associated with (TS 23.247 §7.2.1.3) */
 #define NR_PDCP_MBS_CONTEXT_ID(g_rnti) ((1ULL << 32) | (g_rnti))
 #define NR_PDCP_MBS_G_RNTI(context_id) ((rnti_t)((context_id) & 0xffff))
+/* The key a multicast session's shared NG-U tunnel delivers to, in place of the MRB: broadcast and multicast sessions
+ * number their MRBs independently, so the same MRB-Identity can name one of each. nr_pdcp_mbs_set_context() and
+ * nr_pdcp_mbs_broadcast_deliver() take either. It travels through GTP-U as the 8-bit PDU session ID of the tunnel,
+ * so it holds MRB-Identities up to 127, which is more than the MBS sessions a gNB here can have. */
+#define NR_PDCP_MBS_MULTICAST_KEY(mrb_id) (0x80 | (mrb_id))
+#define NR_PDCP_MBS_KEY_MRB(key) ((key) & 0x7f)
 void nr_pdcp_add_mrb(bool is_gnb, ue_id_t ue_id, int mrb_id, int pdusession_id, int sn_size, int t_reordering);
 void nr_pdcp_release_mrb(ue_id_t ue_id, int mrb_id);
+bool nr_pdcp_reestablish_mrb(ue_id_t ue_id, int mrb_id);
 bool nr_pdcp_mrb_data_req(ue_id_t ue_id, int mrb_id, const uint8_t *buf, int size);
 bool nr_pdcp_mrb_data_ind(ue_id_t ue_id, int mrb_id, int size, uint8_t *buf);
 

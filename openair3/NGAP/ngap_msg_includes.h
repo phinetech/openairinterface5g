@@ -110,6 +110,10 @@
 /* MBS broadcast session user plane. The build runs asn1c with
  * -fno-include-deps, so every type reached from here has to be named. */
 #include "NGAP_MBSSessionSetupOrModRequestTransfer.h"
+#include "NGAP_MBSSessionSetupRequestItem.h"
+#include "NGAP_MBS-DistributionSetupRequestTransfer.h"
+#include "NGAP_MBS-DistributionSetupResponseTransfer.h"
+#include "NGAP_MBS-DistributionReleaseRequestTransfer.h"
 #include "NGAP_MBS-SessionTNLInfo5GC.h"
 #include "NGAP_MBS-SessionTNLInfo5GCList.h"
 #include "NGAP_MBS-SessionTNLInfo5GCItem.h"
@@ -131,6 +135,9 @@
 #include "NGAP_MulticastSessionActivationRequestTransfer.h"
 #include "NGAP_MulticastSessionActivationResponse.h"
 #include "NGAP_MulticastSessionActivationFailure.h"
+#include "NGAP_MulticastSessionDeactivationRequest.h"
+#include "NGAP_MulticastSessionDeactivationRequestTransfer.h"
+#include "NGAP_MulticastSessionDeactivationResponse.h"
 #include "NGAP_ProtocolExtensionContainer.h"
 #include "NGAP_ProtocolExtensionField.h"
 

@@ -1365,6 +1365,13 @@ static NR_MRB_ToAddModList_r17_t *get_new_mrbs(gNB_RRC_UE_t *ue)
         list = calloc_or_fail(1, sizeof(*list));
       asn1cSequenceAdd(list->list, NR_MRB_ToAddMod_r17_t, mrb);
       mrb->mrb_Identity_r17 = mbs_multicast_mrb_id(session->mbs_sessions[i].tmgi);
+      /* TS 38.331 §5.3.5.6.7: the UE re-establishes the PDCP entity of an MRB already part of its configuration when
+       * reestablishPDCP is set. An MRB brought by handover has the receive state of the source gNB's PDCP entity, while
+       * this gNB's entity of the session counts from its own state. */
+      if (session->mbs_mrb_reestablish[i]) {
+        session->mbs_mrb_reestablish[i] = false;
+        asn1cCallocOne(mrb->reestablishPDCP_r17, NR_MRB_ToAddMod_r17__reestablishPDCP_r17_true);
+      }
       /* the PLMN of the TMGI is the first one of SIB1 */
       asn1cCalloc(mrb->mbs_SessionId_r17, tmgi);
       tmgi->plmn_Id_r17.present = NR_TMGI_r17__plmn_Id_r17_PR_plmn_Index;
@@ -2353,6 +2360,7 @@ static void handle_rrcReconfigurationComplete(gNB_RRC_INST *rrc, gNB_RRC_UE_t *U
 
     UE->ho_context->target->ho_success(rrc, UE);
     nr_rrc_finalize_ho(UE);
+    rrc_gNB_mbs_ho_target_complete(rrc, UE);
   }
 
   f1_ue_data_t ue_data = cu_get_f1_ue_data(UE->rrc_ue_id);
@@ -2968,9 +2976,22 @@ static void rrc_delete_ue_data(gNB_RRC_UE_t *UE)
     rrc_gnb_free_nrdc(UE);
 }
 
+/* The UE is no longer a member of its multicast sessions in this gNB: released to RRC_IDLE, lost, or handed over to
+ * another gNB. The last member of a session gives its shared delivery back (TS 23.247 clause 7.2.2.4). Once only: the
+ * memberships are forgotten, as the UE's group memberships at the DU go with its context there. */
+void rrc_gNB_mbs_leave_all(gNB_RRC_INST *rrc, gNB_RRC_UE_t *UE)
+{
+  FOR_EACH_SEQ_ARR(rrc_pdu_session_param_t *, session, &UE->pduSessions) {
+    for (int k = 0; k < session->nb_mbs_sessions; k++)
+      rrc_gNB_mbs_distribution(rrc, session->mbs_sessions[k].tmgi, -1);
+    session->nb_mbs_sessions = 0;
+  }
+}
+
 void rrc_remove_ue(gNB_RRC_INST *rrc, rrc_gNB_ue_context_t *ue_context_p)
 {
   gNB_RRC_UE_t *UE = &ue_context_p->ue_context;
+  rrc_gNB_mbs_leave_all(rrc, UE);
   /* we call nr_pdcp_remove_UE() in the handler of E1 bearer release, but if we
    * are in E1, we also need to free the UE in the CU-CP, so call it twice to
    * cover all cases */
@@ -4207,6 +4228,8 @@ void rrc_gNB_generate_RRCRelease(gNB_RRC_INST *rrc, gNB_RRC_UE_t *UE)
   int size = do_NR_RRCRelease(buffer, NR_RRC_BUF_SIZE, rrc_gNB_get_next_transaction_identifier(rrc->module_id));
 
   LOG_UE_DL_EVENT(UE, "Send RRC Release\n");
+  /* the UE leaves RRC_CONNECTED, and with it the multicast sessions of this gNB */
+  rrc_gNB_mbs_leave_all(rrc, UE);
   f1_ue_data_t ue_data = cu_get_f1_ue_data(UE->rrc_ue_id);
   RETURN_IF_INVALID_ASSOC_ID(ue_data.du_assoc_id);
   int srbid = 1;

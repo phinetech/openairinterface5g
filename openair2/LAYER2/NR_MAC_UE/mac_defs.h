@@ -967,8 +967,10 @@ typedef struct NR_UE_MAC_INST_s {
     nr_ue_mcch_config_t mcch;
     /// the MCCH was acquired, and no change was notified since: it is not read again (TS 38.331 §5.9.2.3)
     bool mcch_valid;
-    /// SFN / modification period of the modification period the MCCH was acquired in
-    int mcch_period;
+    /// SFN / modification period of the modification period whose change notification was acted on, -1 once a PDCCH of
+    /// the MCCH carries none. Not compared with the period of the acquisition: SFN / modification period repeats every
+    /// SFN cycle, and a notification in the same period of a later cycle would be taken as already seen
+    int mcch_notified_period;
   } mbs;
 } NR_UE_MAC_INST_t;
 

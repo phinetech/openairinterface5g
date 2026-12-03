@@ -658,6 +658,10 @@ void *ngap_gNB_process_itti_msg(void *notUsed)
         ngap_gNB_pdusession_modify_resp(instance, &NGAP_PDUSESSION_MODIFY_RESP(received_msg));
         break;
 
+      case NGAP_MBS_DISTRIBUTION_REQ:
+        ngap_gNB_mbs_distribution_req(instance, &NGAP_MBS_DISTRIBUTION_REQ(received_msg));
+        break;
+
       case NGAP_NAS_NON_DELIVERY_IND:
         ngap_gNB_nas_non_delivery_ind(instance, &NGAP_NAS_NON_DELIVERY_IND(received_msg));
         break;

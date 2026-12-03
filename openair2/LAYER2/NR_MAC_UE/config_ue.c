@@ -2414,6 +2414,7 @@ void nr_rrc_mac_config_mbs_mcch(module_id_t module_id, NR_ControlResourceSet_t *
   mac->mbs.mcch = *mcch;
   mac->mbs.mcch.configured = true;
   mac->mbs.mcch_valid = false;
+  mac->mbs.mcch_notified_period = -1;
 
   ret = pthread_mutex_unlock(&mac->if_mutex);
   AssertFatal(!ret, "mutex failed %d\n", ret);

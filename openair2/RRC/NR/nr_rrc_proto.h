@@ -28,6 +28,9 @@ void rrc_release_nsa_user(gNB_RRC_INST *rrc, rrc_gNB_ue_context_t *ue_context);
 void rrc_remove_nsa_user_context(gNB_RRC_INST *rrc, rrc_gNB_ue_context_t *ue_context);
 
 void rrc_remove_ue(gNB_RRC_INST *rrc, rrc_gNB_ue_context_t *ue_context_p);
+void rrc_gNB_mbs_distribution(gNB_RRC_INST *rrc, const uint8_t *tmgi, int delta);
+void rrc_gNB_mbs_ho_target_complete(gNB_RRC_INST *rrc, gNB_RRC_UE_t *UE);
+void rrc_gNB_mbs_leave_all(gNB_RRC_INST *rrc, gNB_RRC_UE_t *UE);
 
 int parse_CG_ConfigInfo(gNB_RRC_INST *rrc, NR_CG_ConfigInfo_t *CG_ConfigInfo, x2ap_ENDC_sgnb_addition_req_t *m);
 

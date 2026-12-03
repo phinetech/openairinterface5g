@@ -1475,6 +1475,12 @@ typedef struct nr_cell_sched_s {
     /// transport block of the MCCH, kept until the PHY took it
     byte_array_t tb;
   } mcch;
+  /// MTCH LCIDs of released broadcast sessions, not given to a new MBS group before the time (CLOCK_MONOTONIC, ms):
+  /// until then a UE may still hold the session, see mbs_free_lcid()
+  struct {
+    int lcid;
+    uint64_t until_ms;
+  } mbs_lcid_hold[8];
 
   /// Dedicated UL TDA list, built from frame_structure at config time
   seq_arr_t ul_tda;

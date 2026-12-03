@@ -730,7 +730,8 @@ void run_telnetsrv(void) {
       while(filled < ( TELNET_MAX_MSGLENGTH-1)) {
         readc = recv(telnetparams.new_socket, buf+filled, TELNET_MAX_MSGLENGTH-filled-1, 0);
 
-        if(!readc)
+        /* -1 when the client reset the connection, e.g. by closing it with output unread */
+        if (readc <= 0)
           break;
 
         filled += readc;
@@ -741,7 +742,7 @@ void run_telnetsrv(void) {
         }
       }
 
-      if(!readc) {
+      if (readc <= 0) {
         TELNET_LOG("Telnet Client disconnected.\n");
         break;
       }

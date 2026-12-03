@@ -372,6 +372,27 @@ bool decodePDUSessionResourceSetup(pdusession_transfer_t *out, const OCTET_STRIN
         }
         break;
 
+      /* MBS Session Setup Request List (O). TS 38.413 V17.10.0 clause 8.4.2.2: "If the HANDOVER REQUEST message
+       * contains the MBS Session Setup Request List IE in a PDU Session Resource Setup Request Transfer IE the NG-RAN
+       * node shall, if supported, use it as specified in TS 23.247 [44] and TS 38.300 [8]." */
+      case NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList: {
+        const NGAP_MBSSessionSetupRequestList_t *list = &pdusessionTransfer_ies->value.choice.MBSSessionSetupRequestList;
+        out->nb_mbs_sessions = 0;
+        for (int m = 0; m < list->list.count; m++) {
+          const NGAP_MBSSessionSetupRequestItem_t *item = list->list.array[m];
+          if (out->nb_mbs_sessions >= MAX_MBS_SESSIONS) {
+            LOG_E(NR_RRC, "MBSSessionSetupRequestList: more than %d MBS sessions, the rest ignored\n", MAX_MBS_SESSIONS);
+            break;
+          }
+          if (item->mBS_SessionID.tMGI.size != sizeof(out->mbs_sessions[0].tmgi)) {
+            LOG_E(NR_RRC, "MBSSessionSetupRequestList: MBS Session ID with a %d-octet TMGI ignored\n", (int)item->mBS_SessionID.tMGI.size);
+            continue;
+          }
+          memcpy(out->mbs_sessions[out->nb_mbs_sessions++].tmgi, item->mBS_SessionID.tMGI.buf, sizeof(out->mbs_sessions[0].tmgi));
+        }
+        break;
+      }
+
       default:
         LOG_D(NR_RRC, "Unhandled optional IE %ld\n", pdusessionTransfer_ies->id);
     }

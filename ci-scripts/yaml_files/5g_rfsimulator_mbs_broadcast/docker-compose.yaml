@@ -1,6 +1,7 @@
 # MBS broadcast and multicast over rfsimulator: one monolithic gNB, three UEs,
-# and a core that can create a broadcast session. The multicast group comes
-# from the test adapter in the gNB configuration (MBS_TEST).
+# and a core that creates broadcast and multicast sessions. A UE joins a
+# multicast session over its telnet server (ciUE mbs_join), and the gNB gets
+# the session's data from the core through its shared tunnel.
 #
 # Monolithic on purpose. The MRB's PDCP PDUs have to reach the RLC entity
 # that transmits them, and nr_rlc_mrb_recv_sdu() only works when PDCP and RLC
@@ -30,11 +31,11 @@ services:
         ipv4_address: 192.168.77.5
 
   # Open5GS with the 5G-MAG MBS network functions. Not an OAI image: the
-  # upstream core has no MB-SMF, so it cannot allocate a TMGI or create a
-  # broadcast session. See doc/MBS_Tutorial.md for how to build it.
+  # upstream core has no MB-SMF, so it cannot allocate a TMGI or create an
+  # MBS session. See doc/MBS_Tutorial.md for where to get it.
   mbs-cn:
     container_name: mbs-cn
-    image: ${CN_IMG:-open5gs_core:mbs}
+    image: ${CN_IMG:-open5gs_core:mbs-mc}
     privileged: true
     # Wait for MongoDB: the PCF gives up if the database is not there yet, and
     # a missing PCF rejects every UE with a cause that says nothing useful.
@@ -58,7 +59,7 @@ services:
   # The core image only because it has sendip; any host on mbs_net would do.
   mbs-as:
     container_name: mbs-as
-    image: ${CN_IMG:-open5gs_core:mbs}
+    image: ${CN_IMG:-open5gs_core:mbs-mc}
     entrypoint: ["sleep", "infinity"]
     networks:
       mbs_net:
@@ -96,6 +97,7 @@ services:
                               --uicc0.key 00112233445566778899aabbccddee01
                               --rfsimulator.[0].serveraddr 192.168.78.101
                               --log_config.global_log_options level,nocolor,time
+                              --telnetsrv --telnetsrv.shrmod ciUE --telnetsrv.listenaddr 192.168.78.201 --telnetsrv.listenport 9090
     depends_on:
       - mbs-gnb
     volumes:
@@ -118,6 +120,7 @@ services:
                               --uicc0.key 00112233445566778899aabbccddee02
                               --rfsimulator.[0].serveraddr 192.168.78.101
                               --log_config.global_log_options level,nocolor,time
+                              --telnetsrv --telnetsrv.shrmod ciUE --telnetsrv.listenaddr 192.168.78.202 --telnetsrv.listenport 9090
     depends_on:
       - mbs-gnb
     volumes:
@@ -140,6 +143,7 @@ services:
                               --uicc0.key 00112233445566778899aabbccddee03
                               --rfsimulator.[0].serveraddr 192.168.78.101
                               --log_config.global_log_options level,nocolor,time
+                              --telnetsrv --telnetsrv.shrmod ciUE --telnetsrv.listenaddr 192.168.78.203 --telnetsrv.listenport 9090
     depends_on:
       - mbs-gnb
     volumes:
