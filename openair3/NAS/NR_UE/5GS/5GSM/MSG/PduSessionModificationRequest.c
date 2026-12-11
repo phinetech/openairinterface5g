@@ -28,7 +28,7 @@ int encode_pdu_session_modification_request(const pdu_session_modification_reque
   buffer[encoded++] = msg->pdusessionmodificationrequestmsgtype;
 
   if (msg->requested_mbs_present) {
-    uint8_t contents[MBS_MAX_SESSIONS * (1 + MBS_TMGI_LEN)];
+    uint8_t contents[MBS_MAX_SESSIONS * (2 + MBS_TMGI_LEN)]; /* header octet, TMGI length octet, TMGI */
     int contents_len = encode_requested_mbs_container(contents, sizeof(contents), msg->requested_mbs, msg->num_requested_mbs);
 
     if (contents_len < 0)
