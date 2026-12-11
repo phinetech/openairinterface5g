@@ -973,6 +973,8 @@ typedef struct NR_UE_MAC_INST_s {
     int mcch_notified_period;
     /// receive-only UE: camps in UE_IDLE once SIB1 is read, and never starts RA
     bool receive_only;
+    /// the broadcast HARQ process the next DCI format 4_0 assignment uses, of the NR_UE_BROADCAST_HARQ_PIDS in turn
+    int next_broadcast_harq;
   } mbs;
 } NR_UE_MAC_INST_t;
 
