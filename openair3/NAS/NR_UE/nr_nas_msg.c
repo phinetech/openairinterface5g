@@ -2002,7 +2002,7 @@ static void generateMbsRequest(nr_ue_nas_t *nas,
   req.requested_mbs[0].operation = operation;
   memcpy(req.requested_mbs[0].tmgi, tmgi, MBS_TMGI_LEN);
 
-  uint8_t req_buffer[4 + 3 + MBS_MAX_SESSIONS * (1 + MBS_TMGI_LEN)];
+  uint8_t req_buffer[4 + 3 + MBS_MAX_SESSIONS * (2 + MBS_TMGI_LEN)]; /* per entry: header, TMGI length, TMGI */
   int req_length = encode_pdu_session_modification_request(&req, req_buffer, sizeof(req_buffer));
   if (req_length < 0) {
     LOG_E(NAS, "Could not encode the PDU Session Modification Request of the MBS join or leave\n");
