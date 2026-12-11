@@ -11,21 +11,26 @@
  * Requested MBS container, TS 24.501 clause 9.11.4.30 figure 9.11.4.30.2. One entry is:
  *
  *   octet 4   bits 1-2 Type of multicast MBS session ID, bits 3-4 MBS operation, bits 5-8 spare
- *   octet 5.. the session ID: 6 octets for a TMGI
+ *   octet 5.. the session ID: for a TMGI, a length octet and the TMGI contents
  *
- * Entries are not length-prefixed; the length of each follows from its ID type.
+ * TS 24.501 V19.8.0 clause 9.11.4.30: “If Type of multicast MBS session ID is set to "Temporary Mobile Group
+ * Identity (TMGI)", the multicast MBS session ID contains the TMGI (octet 5 to i) and is coded as described in clause
+ * 10.5.6.13 in 3GPP TS 24.008 [12] starting from octet 2.” Octet 2 of the TMGI IE of TS 24.008 figure 10.5.154 is the
+ * Length of Temporary Mobile Group Identity contents: the TMGI is preceded by its length, 6 here (MBMS Service ID,
+ * MCC and MNC). Entries are not length-prefixed otherwise; the length of each follows from its ID type.
  */
 int encode_requested_mbs_container(uint8_t *buffer, uint32_t size, const requested_mbs_info_t *info, int num)
 {
   uint32_t encoded = 0;
 
-  if ((uint32_t)num * (1 + MBS_TMGI_LEN) > size) {
+  if ((uint32_t)num * (2 + MBS_TMGI_LEN) > size) {
     LOG_E(NAS, "Requested MBS container: %d entries do not fit in %u octets\n", num, size);
     return -1;
   }
 
   for (int i = 0; i < num; i++) {
     buffer[encoded++] = (uint8_t)(((info[i].operation & 0x03) << 2) | (MBS_SESSION_ID_TMGI & 0x03));
+    buffer[encoded++] = MBS_TMGI_LEN;
     memcpy(buffer + encoded, info[i].tmgi, MBS_TMGI_LEN);
     encoded += MBS_TMGI_LEN;
   }
@@ -39,7 +44,11 @@ int encode_requested_mbs_container(uint8_t *buffer, uint32_t size, const request
  *   octet 4   bits 1-3 MBS decision (MD), bits 4-5 MBS service area indication (MSAI),
  *             bits 6-8 Rejection cause
  *   octet 5   bit 1 IPAE, bits 2-3 MTI, bit 4 MSCI, bit 5 IPAT, bits 6-8 spare
- *   octet 6.. TMGI (6 octets), then whatever the flags of octet 5 switched on
+ *   octet 6.. TMGI: a length octet and the TMGI contents, then whatever the flags of octet 5 switched on
+ *
+ * TS 24.501 V19.8.0 clause 9.11.4.31: "The TMGI is coded as described in clause 10.5.6.13 in 3GPP TS 24.008 [12]
+ * starting from octet 2." -- the length octet of the TMGI IE (TS 24.008 figure 10.5.154), then 3 octets of MBMS
+ * Service ID, or 6 with the MCC and MNC.
  *
  * The optional parts are skipped rather than kept: the UE has no use for them until it has a
  * multicast MRB. They still have to be walked over, or the next entry cannot be found -- which is
@@ -55,7 +64,7 @@ int decode_received_mbs_container(received_mbs_container_t *out, const uint8_t *
   memset(out, 0, sizeof(*out));
 
   while (pos < length) {
-    if (pos + 2 + MBS_TMGI_LEN > length) {
+    if (pos + 3 > length) {
       LOG_E(NAS, "Received MBS container: entry at octet %u runs past the IE (%u octets)\n", pos, length);
       return -1;
     }
@@ -72,16 +81,26 @@ int decode_received_mbs_container(received_mbs_container_t *out, const uint8_t *
 
     pos += 2;
 
+    /* the TMGI: its length octet, then 3 octets of MBMS Service ID, or 6 with the MCC and MNC (the TMGI IE of
+     * TS 24.008 clause 10.5.6.13 is 5 to 8 octets, IEI and length included) */
+    uint8_t tmgi_len = buffer[pos++];
+    if ((tmgi_len != 3 && tmgi_len != MBS_TMGI_LEN) || pos + tmgi_len > length) {
+      LOG_E(NAS, "Received MBS container: TMGI of %u octets at octet %u, IE of %u octets\n", tmgi_len, pos, length);
+      return -1;
+    }
+
     if (out->num < MBS_MAX_SESSIONS) {
       received_mbs_info_t *info = &out->info[out->num];
       info->decision = (mbs_decision_t)decision;
       info->reject_cause = (mbs_reject_cause_t)cause;
-      memcpy(info->tmgi, buffer + pos, MBS_TMGI_LEN);
+      /* a TMGI without MCC and MNC leaves the PLMN octets zero */
+      memset(info->tmgi, 0, MBS_TMGI_LEN);
+      memcpy(info->tmgi, buffer + pos, tmgi_len);
       out->num++;
     } else {
       LOG_W(NAS, "Received MBS container: more than %d entries, the rest is ignored\n", MBS_MAX_SESSIONS);
     }
-    pos += MBS_TMGI_LEN;
+    pos += tmgi_len;
 
     /* "If IPAE is set to 'Source and destination IP address information included', Source IP address
      * information and Destination IP address information shall be included" -- a pair of addresses,
