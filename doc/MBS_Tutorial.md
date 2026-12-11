@@ -95,23 +95,26 @@ git clone --branch mbs https://github.com/AlexStolt/openairinterface5g.git ~/ope
 ## The core network
 
 The core is the Open5GS fork of 5G-MAG, which adds the MBS functions. A ready
-image is on Docker Hub; pull it and give it the name the compose file expects:
+image is on Docker Hub; the next section pulls it together with the gNB and
+UE images, so continue at [Build the images](#build-the-images).
 
-```bash
-docker pull phinetech/open5gs_core:mbs-mc
-docker tag phinetech/open5gs_core:mbs-mc open5gs_core:mbs-mc
-```
-
-With it, continue at [Build the images](#build-the-images).
-
-The image is built from the branch `feature/mbs-multicast-distribution-release`
-of 5G-MAG's Open5GS: their multicast branch `feature/mbs-multicast` (join and
-leave with the subscription check, Distribution Setup, activation), with the
-Distribution Release towards the MB-SMF on top. To build the core yourself:
+The image is built from commit `71802f518` of the branch
+`feature/mbs-multicast-distribution-release` of 5G-MAG's Open5GS: their
+multicast branch `feature/mbs-multicast` (join and leave with the subscription
+check, Distribution Setup, activation and deactivation), with the Distribution
+Release towards the MB-SMF, the MB-UPF forwarding on deactivation and the
+joined sessions in the HANDOVER REQUEST on top. The commit is also in the
+image's label `org.opencontainers.image.revision`. To build the core yourself:
 
 ```bash
 git clone --branch feature/mbs-multicast-distribution-release https://github.com/5G-MAG/open5gs.git
+cd open5gs && git checkout 71802f518
 ```
+
+This core reads the TMGI of a multicast join with its length octet, as
+TS 24.501 codes it; the UE needs the fix of the next section for that. The
+older image `phinetech/open5gs_core:mbs-mc` reads it without and does not work
+with the UE images below.
 
 Build it the way Open5GS documents (`meson` and `ninja`); the fork adds no
 extra steps. The MBS functions are not separate daemons — the MB-SMF and
@@ -160,11 +163,38 @@ The subscribers are imported into MongoDB on first start, by
 
 ## Build the images
 
-The gNB and UE images are built on the shared `ran-base` and `ran-build`
-images; see [docker/README.md](../docker/README.md).
+Ready gNB and UE images are on Docker Hub, next to the core. Pull the three
+and tell the compose file their names in a `.env` file next to it, which
+`docker compose` reads in every terminal; then continue at
+[Start everything](#start-everything):
+
+```bash
+docker pull phinetech/open5gs_core:mbs-mc-71802f518
+docker pull phinetech/oai-gnb:mbs-b4ff5c0799
+docker pull phinetech/oai-nr-ue:mbs-b4ff5c0799
+cat > ~/openairinterface5g/ci-scripts/yaml_files/5g_rfsimulator_mbs/.env <<'EOF'
+CN_IMG=phinetech/open5gs_core:mbs-mc-71802f518
+REGISTRY=phinetech/
+TAG=mbs-b4ff5c0799
+EOF
+```
+
+To use images of your own instead, remove that `.env`.
+
+They are built from commit `b4ff5c0799` of the branch `mbs-tutorial-images`
+of https://github.com/phinetech/openairinterface5g: the branch `mbs` of this
+tutorial with two UE fixes on top, one broadcast HARQ process per transport
+block in turn (without it a UE can crash under broadcast traffic) and the
+length octet of the TMGI in the MBS containers (without it the core above
+finds no session for a multicast join).
+
+To build them yourself, check out that commit and build on the shared
+`ran-base` and `ran-build` images; see [docker/README.md](../docker/README.md).
 
 ```bash
 cd ~/openairinterface5g
+git remote add phinetech https://github.com/phinetech/openairinterface5g.git
+git fetch phinetech mbs-tutorial-images && git checkout b4ff5c0799
 docker build . -f docker/Dockerfile.base.ubuntu  --tag ran-base:latest
 docker build . -f docker/Dockerfile.build.ubuntu --tag ran-build:latest
 docker build . -f docker/Dockerfile.gNB.ubuntu   --tag oai-gnb:mbs
@@ -311,6 +341,10 @@ never used. It reads SIB20 and the MCCH, receives the announced sessions,
 and delivers them on `oaimbs_ue1` as above. Such a UE needs no subscriber in
 the core, and any unicast traffic of the application goes over another
 network.
+
+For a broadcast with something to watch — the ASCII Star Wars movie on two
+UEs, and a third UE that is switched on while it plays and joins it — see
+the [MBS video broadcast tutorial](MBS_Video_Broadcast_Tutorial.md).
 
 ## Multicast
 
@@ -501,8 +535,6 @@ MCCH-Message and SIB20 the gNB encodes.
   than per G-RNTI and LCID. The gNB therefore holds back the LCID of a
   released broadcast session for three MCCH modification periods before
   giving it to another session.
-* **Multicast session deactivation** (TS 23.247 §7.2.5.3) is not
-  implemented: a multicast session stays active until it is released.
 * **Multicast needs a monolithic gNB too**: F1AP Multicast Context Setup and
   the multicast part of UE Context Modification (TS 38.473) are not
   implemented. NACK-only HARQ-ACK, PTM retransmissions and a CFR smaller than
