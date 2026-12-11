@@ -1798,8 +1798,13 @@ static int nr_ue_process_dci_dl_mbs(NR_UE_MAC_INST_t *mac,
   /* TS 38.321 §5.3.1: the NDI of a G-RNTI assignment is considered toggled if the previous assignment of the HARQ
    * process was for another RNTI. DCI format 4_0 has neither NDI nor HARQ process number: its TB goes to the HARQ process
    * the UE allocates to MBS broadcast (TS 38.321 §5.3.2.1 NOTE), and each assignment is the first transmission of a TB
-   * (TS 38.321 §5.3.2.2), as the gNB sends a broadcast TB once */
-  const int pid = broadcast ? NR_UE_BROADCAST_HARQ_PID : dci->harq_pid.val;
+   * (TS 38.321 §5.3.2.2), as the gNB sends a broadcast TB once. The broadcast processes are used in turn, so that TBs of
+   * consecutive slots, which the PHY decodes in parallel, do not share a soft buffer */
+  int pid = dci->harq_pid.val;
+  if (broadcast) {
+    pid = NR_UE_BROADCAST_HARQ_PID + mac->mbs.next_broadcast_harq;
+    mac->mbs.next_broadcast_harq = (mac->mbs.next_broadcast_harq + 1) % NR_UE_BROADCAST_HARQ_PIDS;
+  }
   NR_UE_DL_HARQ_STATUS_t *current_harq = &mac->dl_harq_info[pid][0];
   const int ndi = !broadcast && current_harq->last_rnti == dci_ind->rnti ? dci->ndi : !current_harq->last_ndi;
   const int nb_re_dmrs = 6 * dlsch_pdu->n_dmrs_cdm_groups;

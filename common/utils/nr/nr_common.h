@@ -21,11 +21,13 @@
 #define MAX_BWP_SIZE 275
 #define NR_MAX_NUM_BWP 4
 #define NR_MAX_HARQ_PROCESSES 32
-/* UE DL HARQ processes: those numbered by the DCIs, then the one the UE allocates to MBS broadcast, the MCCH and the
+/* UE DL HARQ processes: those numbered by the DCIs, then the ones the UE allocates to MBS broadcast, the MCCH and the
  * broadcast MTCHs (TS 38.321 §5.3.2.1 NOTE), so that their receptions never touch the soft buffer of a unicast or
- * multicast TB */
+ * multicast TB. Several, used in turn: the PHY decodes slots in parallel, and broadcast TBs in consecutive slots must
+ * not share one soft buffer. */
 #define NR_UE_BROADCAST_HARQ_PID NR_MAX_HARQ_PROCESSES
-#define NR_UE_MAX_DL_HARQ (NR_MAX_HARQ_PROCESSES + 1)
+#define NR_UE_BROADCAST_HARQ_PIDS 8
+#define NR_UE_MAX_DL_HARQ (NR_MAX_HARQ_PROCESSES + NR_UE_BROADCAST_HARQ_PIDS)
 #define NR_MAX_HARQ_ROUNDS_FOR_STATS 16
 #define NR_NB_REG_PER_CCE 6
 #define NR_NB_SC_PER_RB 12
